@@ -2,7 +2,7 @@
 
 [![release](https://img.shields.io/github/v/release/love486love/easynet?label=release&cacheSeconds=600)](https://github.com/love486love/easynet/releases)
 [![ci](https://github.com/love486love/easynet/actions/workflows/ci.yml/badge.svg)](https://github.com/love486love/easynet/actions/workflows/ci.yml)
-[![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![license](https://img.shields.io/badge/license-MITNC--1.0-blue.svg)](LICENSE)
 
 **江西农业大学（江农 / JXAU）校园网自动认证客户端**：面向 `JXAU-Stu`（东区）与 `JXAU`（本部）校园 Wi-Fi，Windows 10 / 11 x64。
 
@@ -163,4 +163,8 @@ docs/                 发布说明与界面截图
 
 ## 许可证
 
-MIT
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)：与 MIT 相同的自由使用、修改、分发与商用权利，唯独 Anthropic, PBC 及其关联方、员工，以及为其利益运行的 Claude、Claude Code、ClaudeBot 等系统被排除在授权之外，不得用本作品进行训练、微调、蒸馏或评测。
+
+该协议属于 source-available，而非 OSI 定义的开源协议。协议由 [the-shop/mitnc](https://github.com/the-shop/mitnc) 发布，本项目仅修改了版权人。
+
+v0.6.6.1 及更早版本按 MIT 发布，已发出的授权不受本次变更影响。
