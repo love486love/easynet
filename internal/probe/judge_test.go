@@ -91,6 +91,18 @@ func TestJudge(t *testing.T) {
 			want: portal.StateOffline,
 		},
 		{
+			name:    "未认证：劫持页里带校名域名，命中expect仍算离线",
+			probe:   schoolProbe,
+			allowed: schoolHosts,
+			expect:  schoolExp,
+			ev: Evidence{
+				StatusCode: 200,
+				Body: []byte(`<html><a href="http://www.jxau.edu.cn">官网</a>` +
+					`<form><input name="DDDDD"><input type="password" name="upass"></form></html>`),
+			},
+			want: portal.StateOffline,
+		},
+		{
 			name:    "未认证：200空正文但配置了expect",
 			probe:   schoolProbe,
 			allowed: schoolHosts,

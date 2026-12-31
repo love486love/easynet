@@ -152,6 +152,60 @@ func (a *App) startup(ctx context.Context) {
 		time.Sleep(1500 * time.Millisecond)
 		_, _ = a.EnsureDaemon()
 	}()
+	// 守护异常退出（panic、运行错误）时自动拉起，用户不必手动重开。
+	go a.watchDaemon()
+}
+
+// 异常退出后的自动拉起限制：10 分钟内最多 3 次，
+// 守护反复崩溃时不去无限重启。
+const (
+	crashRestartWindow = 10 * time.Minute
+	crashRestartMax    = 3
+)
+
+// watchDaemon 监视守护是否异常退出，异常时自动拉起。
+// 只认守护自己写下的 crash 原因：用户主动停止（守护开关关闭、托盘退出）
+// 走的是正常退出路径，不会被重新拉起。
+func (a *App) watchDaemon() {
+	var restarts []time.Time
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for range ticker.C {
+		if a.ctx != nil && a.ctx.Err() != nil {
+			return
+		}
+		snap, err := state.Read(a.dir)
+		if err != nil || snap.State != "stopped" || snap.Reason != app.CrashReason {
+			continue
+		}
+		// 先清标记再决定，避免同一次崩溃被反复处理。
+		snap.Reason = ""
+		_ = state.Write(a.dir, snap)
+
+		if !a.DaemonEnabled() {
+			continue
+		}
+		if _, err := creds.Load(a.dir); err != nil {
+			continue
+		}
+		now := time.Now()
+		kept := restarts[:0]
+		for _, t := range restarts {
+			if now.Sub(t) < crashRestartWindow {
+				kept = append(kept, t)
+			}
+		}
+		restarts = kept
+		if len(restarts) >= crashRestartMax {
+			a.logger().Warn("守护多次异常退出，已停止自动拉起，请查看运行日志")
+			continue
+		}
+		restarts = append(restarts, now)
+		a.logger().Warn("检测到守护异常退出，自动重新拉起", "窗口内次数", len(restarts))
+		if _, err := a.StartDaemon(); err != nil {
+			a.logger().Warn("自动拉起守护失败", "err", err)
+		}
+	}
 }
 
 // Version 返回当前程序版本，供界面显示。

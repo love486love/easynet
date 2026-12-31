@@ -93,6 +93,12 @@ func Judge(probeURL string, allowedHosts []string, expect string, ev Evidence) p
 	case ev.StatusCode >= 200 && ev.StatusCode < 300:
 		if expect != "" {
 			if bytes.Contains(bytes.ToLower(ev.Body), []byte(strings.ToLower(expect))) {
+				// 命中期望串还不够：expect 往往很短（如校名域名），劫持页里
+				// 也可能带着它。正文同时出现门户登录特征时按未认证处理，
+				// 宁可多登录一次，也不把掉线误判成在线。
+				if looksLikePortal(ev.Body) {
+					return portal.StateOffline
+				}
 				return portal.StateOnline
 			}
 			return portal.StateOffline

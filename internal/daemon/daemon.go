@@ -272,6 +272,14 @@ func Run(ctx context.Context, d Deps) error {
 				}
 				continue
 			case portal.RejectBadCredential, portal.RejectLocked:
+				if policy.RetryOnAuthFail {
+					// 配置允许认证失败后继续重试：按普通失败退避处理，
+					// 原因仍写进快照，界面能看到网关到底说了什么。
+					d.setStatus(kind.String(), res.Message, time.Time{})
+					d.Log.Warn("账号被网关拒绝，按配置继续重试",
+						"原因", kind.String(), "消息", logx.MaskURL(res.Message))
+					break
+				}
 				// 继续重试只会加重锁定，停止自动认证等用户改账号。
 				consecutiveFails = 0
 				blockedKind = kind
@@ -292,6 +300,12 @@ func Run(ctx context.Context, d Deps) error {
 					return nil
 				}
 				continue
+			default:
+				// 归类不出来：把脱敏原文记进日志，网关改文案后据此补规则表。
+				// 登录成功时 ClassifyReject 同样返回 Unknown，这里只在被拒时记录。
+				if !res.OK && res.Message != "" {
+					d.Log.Warn("网关拒绝原因未归类", "消息", logx.MaskURL(res.Message))
+				}
 			}
 		}
 

@@ -47,7 +47,13 @@ func recordError(err error) {
 		return
 	}
 	// 界面靠状态快照展示失败原因（例如"读取凭据失败"）。
-	_ = state.Write(dir, state.Snapshot{State: "stopped", Message: "启动失败: " + err.Error()})
+	snap := state.Snapshot{State: "stopped", Message: "启动失败: " + err.Error()}
+	// 守护异常退出时快照里已带 crash 原因：保留它，界面才能自动拉起。
+	if old, rerr := state.Read(dir); rerr == nil && old.Reason == app.CrashReason {
+		snap.Reason = old.Reason
+		snap.Message = old.Message
+	}
+	_ = state.Write(dir, snap)
 	logger, closeLog, lerr := logx.New(config.LogDir())
 	if lerr != nil {
 		return

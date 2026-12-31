@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -58,9 +59,13 @@ func ssidInList(cur string, targets []string) bool {
 	return false
 }
 
+// CrashReason 是守护异常退出写进状态快照的原因码，
+// 界面据此判断"不是用户主动停止"并自动拉起。
+const CrashReason = "crash"
+
 // RunDaemon 启动常驻守护，直到 ctx 取消、收到停止请求或进程被结束。
 // 界面里「守护」开关打开时拉起 `easynet.exe --daemon`，开机自启也指向同一条命令。
-func RunDaemon(profilePath string) error {
+func RunDaemon(profilePath string) (retErr error) {
 	prof, err := LoadProfile(profilePath)
 	if err != nil {
 		return err
@@ -98,8 +103,22 @@ func RunDaemon(profilePath string) error {
 	defer lock.Release()
 
 	exitMessage := "守护已退出"
+	exitReason := ""
 	defer func() {
-		_ = state.Write(dir, state.Snapshot{State: "stopped", Message: exitMessage, PID: os.Getpid()})
+		// 守护循环里的 panic 不能让进程直接死掉：留下日志与快照，
+		// 界面才知道是异常退出并能自动拉起。
+		if r := recover(); r != nil {
+			exitReason = CrashReason
+			exitMessage = fmt.Sprintf("守护异常退出：%v", r)
+			logger.Error("守护发生异常退出", "panic", r, "堆栈", string(debug.Stack()))
+			retErr = fmt.Errorf("守护异常退出: %v", r)
+		}
+		_ = state.Write(dir, state.Snapshot{
+			State:   "stopped",
+			Message: exitMessage,
+			Reason:  exitReason,
+			PID:     os.Getpid(),
+		})
 		_ = state.ClearStop(dir)
 	}()
 
@@ -392,5 +411,10 @@ func RunDaemon(profilePath string) error {
 	})
 
 	logger.Info("守护退出")
+	if runErr != nil {
+		// 正常停止（停止请求、信号）返回 nil；返回错误一律按异常退出处理。
+		exitReason = CrashReason
+		exitMessage = "守护异常退出：" + runErr.Error()
+	}
 	return runErr
 }

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -804,5 +805,83 @@ func TestConcurrencyRejectSlowsDown(t *testing.T) {
 	}
 	if !hasBase || !hasMax {
 		t.Fatalf("并发被拒应逐步退避到 %v，实际等待序列 %v", concurrencyBackoffMax, clock.sleeps)
+	}
+}
+
+// 开启 retry_on_authfail 后，密码错误不再暂停自动认证，继续按退避重试。
+func TestAuthFailKeepsRetryingWhenPolicyAllows(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	clock := &fakeClock{now: time.Unix(0, 0)}
+	logins := 0
+	statusReason := ""
+
+	probeFn := func(context.Context) (portal.State, probe.Evidence, error) {
+		if logins >= 3 {
+			cancel()
+		}
+		return portal.StateOffline, probe.Evidence{}, nil
+	}
+
+	p := policy()
+	p.RetryOnAuthFail = true
+
+	_ = Run(ctx, Deps{
+		Policy: p,
+		Probe:  probeFn,
+		Login: func(context.Context, probe.Evidence) (portal.Result, error) {
+			logins++
+			return portal.Result{Code: 2, Message: "用户不存在或者密码错误!"}, nil
+		},
+		Sleep: clock.Sleep,
+		Now:   clock.Now,
+		Log:   quietLogger(),
+		SetStatus: func(reason, _ string, _ time.Time) {
+			statusReason = reason
+		},
+	})
+
+	if logins < 2 {
+		t.Fatalf("开启 retry_on_authfail 后应继续重试，实际登录 %d 次", logins)
+	}
+	if statusReason != "credential" {
+		t.Fatalf("仍应写入 credential 原因供界面展示，实际 %q", statusReason)
+	}
+}
+
+// 归类不出来的拒绝文案要把脱敏原文记进日志，网关改文案后才能补规则表。
+func TestUnknownRejectLogsMaskedMessage(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	clock := &fakeClock{now: time.Unix(0, 0)}
+	logins := 0
+	var buf bytes.Buffer
+
+	probeFn := func(context.Context) (portal.State, probe.Evidence, error) {
+		if logins >= 1 {
+			cancel()
+		}
+		return portal.StateOffline, probe.Evidence{}, nil
+	}
+
+	_ = Run(ctx, Deps{
+		Policy: policy(),
+		Probe:  probeFn,
+		Login: func(context.Context, probe.Evidence) (portal.Result, error) {
+			logins++
+			return portal.Result{Code: 2, Message: "user_password=hunter2 网关返回了没见过的文案"}, nil
+		},
+		Sleep: clock.Sleep,
+		Now:   clock.Now,
+		Log:   slog.New(slog.NewTextHandler(&buf, nil)),
+	})
+
+	out := buf.String()
+	if !strings.Contains(out, "网关拒绝原因未归类") {
+		t.Fatalf("未知文案应记进日志，实际 %q", out)
+	}
+	if strings.Contains(out, "hunter2") {
+		t.Fatalf("敏感参数必须脱敏: %q", out)
+	}
+	if !strings.Contains(out, "user_password=***") {
+		t.Fatalf("应保留参数名并打码: %q", out)
 	}
 }

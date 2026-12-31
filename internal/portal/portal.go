@@ -109,43 +109,46 @@ func (k RejectKind) String() string {
 	}
 }
 
-// 关键词表。只用于归类重试策略，不改变"登录失败"这一事实。
-var (
-	timePolicyWords = []string{
+// rejectRules 是归类规则表，按顺序匹配，先命中者胜出。
+// 只用于归类重试策略，不改变"登录失败"这一事实。
+// 顺序要求：锁定必须排在密码错误之前——网关会写"密码错误次数过多，账号已锁定"，
+// 按后者的关键词归类会漏掉"应该停止重试"这个更重要的信号。
+var rejectRules = []struct {
+	kind  RejectKind
+	words []string
+}{
+	{RejectTimePolicy, []string{
 		"上网时间", "上网时段", "非上网时间", "不在允许", "不在服务时间",
 		"禁止上网", "不允许上网", "时间策略",
-	}
-	lockedWords = []string{
+	}},
+	{RejectLocked, []string{
 		"锁定", "冻结", "欠费", "停机", "停用", "暂停使用", "已报停",
-	}
-	badCredentialWords = []string{
+	}},
+	{RejectBadCredential, []string{
 		"密码错误", "密码不正确", "密码有误", "用户不存在", "账号不存在",
 		"用户名或密码", "账号或密码",
-	}
-	concurrencyWords = []string{
+	}},
+	{RejectConcurrency, []string{
 		"同时在线", "并发登录", "超过最大", "在线设备", "终端数",
-	}
-)
+	}},
+}
 
 // ClassifyReject 按网关返回的文案归类拒绝原因。
 // 判断只看网关返回：账号能登录成功（能上网）就说明不受限时策略约束，
 // 不按当前时间猜测。
+//
+// 归类不出来（RejectUnknown）时，调用方应把脱敏后的原文记进日志，
+// 方便网关改文案后据此补充规则表。
 func ClassifyReject(res Result) RejectKind {
 	if res.OK || res.Message == "" {
 		return RejectUnknown
 	}
-	switch {
-	case containsAny(res.Message, timePolicyWords):
-		return RejectTimePolicy
-	case containsAny(res.Message, lockedWords):
-		return RejectLocked
-	case containsAny(res.Message, badCredentialWords):
-		return RejectBadCredential
-	case containsAny(res.Message, concurrencyWords):
-		return RejectConcurrency
-	default:
-		return RejectUnknown
+	for _, rule := range rejectRules {
+		if containsAny(res.Message, rule.words) {
+			return rule.kind
+		}
 	}
+	return RejectUnknown
 }
 
 func containsAny(s string, words []string) bool {

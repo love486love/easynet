@@ -29,11 +29,21 @@ jobs:
         run: |
           npm ci
           npm run typecheck
+      - name: frontend dependency audit
+        working-directory: cmd/easynet/frontend
+        run: npm audit --omit=dev --audit-level=high
       - name: frontend build is up to date
         working-directory: cmd/easynet/frontend
         run: |
           npm run build
           git diff --exit-code -- dist
+      - name: dependency vulnerability scan
+        # 标准库漏洞随漏洞库更新随时新增，固定 Go 版本下也会变红：
+        # 这里只把结果写进 CI 日志，不拦构建。npm audit 仍是硬门禁。
+        continue-on-error: true
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
       - name: vet
         run: go vet ./...
       - name: test
