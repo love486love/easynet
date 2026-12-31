@@ -38,6 +38,16 @@ const (
 	updateDirectFile = "update_direct"
 )
 
+// 分块下载的最低吞吐预算。写成变量是为了让测试能用小阈值快速验证。
+// 校园网出口会把部分 TCP 连接压到个位数 KB/s，这种"慢而不死"的连接
+// 不算错误，若不设时限会一直挂到 10 分钟总超时，进度条卡在 78% 不动。
+var (
+	// minChunkRate 是单次分块尝试要求的最低吞吐（字节/秒），低于它视为被限速。
+	minChunkRate = int64(24 << 10)
+	// chunkBudgetSlack 是建连与首字节的额外余量。
+	chunkBudgetSlack = 6 * time.Second
+)
+
 // updateDirect 为 true 时更新请求直连，不使用系统代理。
 var updateDirect atomic.Bool
 
@@ -149,14 +159,29 @@ func (p *progressReporter) finish() {
 	p.emit(100, 0)
 }
 
-// progressWriter 在写入的同时累加已下载字节。
+// retract 把一次失败尝试已计入的字节扣回，避免重试时进度虚高。
+func (p *progressReporter) retract(n int64) {
+	if p == nil || n <= 0 {
+		return
+	}
+	p.mu.Lock()
+	p.done -= n
+	if p.done < 0 {
+		p.done = 0
+	}
+	p.mu.Unlock()
+}
+
+// progressWriter 在写入的同时累加已下载字节，并记录本次尝试写了多少。
 type progressWriter struct {
-	w io.Writer
-	p *progressReporter
+	w       io.Writer
+	p       *progressReporter
+	written int64
 }
 
 func (pw *progressWriter) Write(b []byte) (int, error) {
 	n, err := pw.w.Write(b)
+	pw.written += int64(n)
 	pw.p.add(int64(n))
 	return n, err
 }
@@ -766,7 +791,9 @@ func downloadSimpleOnce(ctx context.Context, url string, rep *progressReporter) 
 	}
 
 	var buf bytes.Buffer
-	if _, err := io.Copy(&progressWriter{w: &buf, p: rep}, resp.Body); err != nil {
+	pw := &progressWriter{w: &buf, p: rep}
+	if _, err := io.Copy(pw, resp.Body); err != nil {
+		rep.retract(pw.written)
 		return nil, err
 	}
 	return buf.Bytes(), nil
@@ -837,8 +864,18 @@ func downloadRange(ctx context.Context, url string, start, end int64, rep *progr
 	return nil, lastErr
 }
 
+// chunkBudget 是分块单次尝试的时限：按最低吞吐估算，再加建连余量。
+// 超过它说明这条连接被出口限速，取消本次请求交给 downloadRange 重试换连接。
+func chunkBudget(want int64) time.Duration {
+	return time.Duration(float64(want)/float64(minChunkRate)*float64(time.Second)) + chunkBudgetSlack
+}
+
 func downloadRangeOnce(ctx context.Context, url string, start, end int64, rep *progressReporter) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	want := end - start + 1
+	// 单次尝试的时限：被限速的连接到期即取消，由 downloadRange 重试换新连接。
+	cctx, cancel := context.WithTimeout(ctx, chunkBudget(want))
+	defer cancel()
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -854,13 +891,15 @@ func downloadRangeOnce(ctx context.Context, url string, start, end int64, rep *p
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 
-	want := end - start + 1
 	var buf bytes.Buffer
 	buf.Grow(int(want))
-	if _, err := io.CopyBuffer(&progressWriter{w: &buf, p: rep}, resp.Body, make([]byte, 32<<10)); err != nil {
+	pw := &progressWriter{w: &buf, p: rep}
+	if _, err := io.CopyBuffer(pw, resp.Body, make([]byte, 32<<10)); err != nil {
+		rep.retract(pw.written)
 		return nil, err
 	}
 	if int64(buf.Len()) != want {
+		rep.retract(pw.written)
 		return nil, errors.New("分片长度不符")
 	}
 	return buf.Bytes(), nil
