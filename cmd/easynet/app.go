@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/love486love/easynet/internal/app"
@@ -611,8 +610,20 @@ func (a *App) SaveLogAs() (string, error) {
 	return path, nil
 }
 
+// explorerPath 返回资源管理器的完整路径，避免 PATH 异常时找不到 explorer.exe。
+func explorerPath() string {
+	if win := os.Getenv("WINDIR"); win != "" {
+		p := filepath.Join(win, "explorer.exe")
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return "explorer.exe"
+}
+
 // RevealPath 用资源管理器打开指定路径并选中它，供导出日志后点击提示跳转到文件位置。
 // 传入目录时直接打开该目录。
+// 不能给 explorer 设 HideWindow：explorer 会按隐藏窗口启动，点击后看不到任何窗口。
 func (a *App) RevealPath(path string) (string, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -624,11 +635,10 @@ func (a *App) RevealPath(path string) (string, error) {
 	}
 	var cmd *exec.Cmd
 	if st.IsDir() {
-		cmd = exec.Command("explorer.exe", path)
+		cmd = exec.Command(explorerPath(), path)
 	} else {
-		cmd = exec.Command("explorer.exe", "/select,"+path)
+		cmd = exec.Command(explorerPath(), "/select,"+path)
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if err := cmd.Start(); err != nil {
 		return "", fmt.Errorf("打开文件位置失败: %w", err)
 	}
@@ -641,7 +651,7 @@ func (a *App) OpenLogsDir() (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	if err := exec.Command("explorer.exe", dir).Start(); err != nil {
+	if err := exec.Command(explorerPath(), dir).Start(); err != nil {
 		return "", fmt.Errorf("打开目录失败: %w", err)
 	}
 	return "已打开日志目录", nil

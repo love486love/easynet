@@ -96,7 +96,8 @@ function setMsg(text: string, ok?: boolean) {
 }
 
 let toastTimer = null;
-function toast(text, ok) {
+let toastClick: (() => void) | null = null;
+function toast(text, ok, onClick?: () => void, ms?: number) {
   let el = $('toast');
   if (!el) {
     el = document.createElement('div');
@@ -104,10 +105,27 @@ function toast(text, ok) {
     document.body.appendChild(el);
   }
   el.textContent = text;
-  el.className = 'toast show' + (ok === false ? ' bad' : '');
+  el.className = 'toast show' + (ok === false ? ' bad' : '') + (onClick ? ' clickable' : '');
+  el.title = onClick ? '点击打开所在位置' : '';
+  toastClick = onClick || null;
+  el.onclick = onClick ? function () {
+    const fn = toastClick;
+    clearTimeout(toastTimer);
+    el.className = 'toast' + (ok === false ? ' bad' : '');
+    el.onclick = null;
+    el.title = '';
+    toastClick = null;
+    if (fn) fn();
+  } : null;
   clearTimeout(toastTimer);
-  // 错误给更长的阅读时间，正常提示保持轻快
-  toastTimer = setTimeout(function () { el.className = 'toast' + (ok === false ? ' bad' : ''); }, ok === false ? 5200 : 2600);
+  // 错误给更长的阅读时间，正常提示保持轻快；可点击提示留足点击时间
+  const dur = ms || (ok === false ? 5200 : 2600);
+  toastTimer = setTimeout(function () {
+    el.className = 'toast' + (ok === false ? ' bad' : '');
+    el.onclick = null;
+    el.title = '';
+    toastClick = null;
+  }, dur);
 }
 
 let lastErrText = '';
@@ -568,37 +586,22 @@ function setLogMsg(text: string, ok?: boolean) {
   else toast(text, ok === true);
 }
 
-let exportedLogPath = '';
-
-function hideLogExport() {
-  exportedLogPath = '';
-  const bar = $('logExport');
-  if (bar) bar.hidden = true;
-}
-
 async function exportLogs() {
   if (!App()) return;
   try {
     const path = await App().SaveLogAs();
     if (!path) { setLogMsg('已取消导出'); return; }
-    exportedLogPath = path;
-    const bar = $('logExport');
-    const text = $('logExportText');
-    if (bar && text) {
-      text.textContent = '日志已导出：' + path;
-      bar.hidden = false;
-    }
-    setLogMsg('日志已导出', true);
+    // 弹出可点击的小块提示：点击后打开导出文件所在位置
+    toast('日志已导出: ' + path, true, function () { revealPath(path); }, 8000);
   } catch (e) {
-    hideLogExport();
     setLogMsg('导出失败：' + e + '。可改用「打开日志目录」手动复制日志文件。', false);
   }
 }
 
-async function openExportedLog() {
-  if (!exportedLogPath || !App()) return;
+async function revealPath(path: string) {
+  if (!App() || !path) return;
   try {
-    const msg = await App().RevealPath(exportedLogPath);
+    const msg = await App().RevealPath(path);
     setLogMsg(msg, true);
   } catch (e) {
     setLogMsg('打开位置失败：' + e, false);
@@ -1471,7 +1474,7 @@ updateNetWindow();
 setInterval(updateNetWindow, 30000);
 
 // 迁移到 ES module 后，index.html 的内联 onclick 需要显式挂到 window。
-Object.assign(window, { winMin, winMax, winClose, openRepo, openRelease, resolveTheme, updateThemeSeg, applyTheme, toggleTheme, setMsg, toast, renderState, goAccount, fmtRate, fmtBytes, setRateNum, loadNetRate, drawRateChart, rgba, loadDaemon, toggleDaemon, carrierName, loadAccounts, renderAccLists, renderEditor, newAccount, updateCampusLabel, selectAccount, deleteCurrent, markCampusSide, loadCampus, setCampus, toggleFold, renderFoldCounts, refresh, setLogMsg, exportLogs, openExportedLog, openLogsDir, pickLogFile, pickLogDir, backToLive, openLogFileFromList, closeLogDir, revealLogDir, loadLogs, doLogin, saveCred, loadAutostart, loadWifiAuto, toggleWifiAuto, loadUpdateDirect, toggleUpdateDirect, toggleAutostart, checkUpdate, doUpdate, onVersionClick, nwAt, nwWindow, nwFmt, nwClock, updateNetWindow, startTutorial, showTutorialStep, nextTutorial, prevTutorial, endTutorial, maybeStartTutorial })
+Object.assign(window, { winMin, winMax, winClose, openRepo, openRelease, resolveTheme, updateThemeSeg, applyTheme, toggleTheme, setMsg, toast, renderState, goAccount, fmtRate, fmtBytes, setRateNum, loadNetRate, drawRateChart, rgba, loadDaemon, toggleDaemon, carrierName, loadAccounts, renderAccLists, renderEditor, newAccount, updateCampusLabel, selectAccount, deleteCurrent, markCampusSide, loadCampus, setCampus, toggleFold, renderFoldCounts, refresh, setLogMsg, exportLogs, openLogsDir, pickLogFile, pickLogDir, backToLive, openLogFileFromList, closeLogDir, revealLogDir, loadLogs, doLogin, saveCred, loadAutostart, loadWifiAuto, toggleWifiAuto, loadUpdateDirect, toggleUpdateDirect, toggleAutostart, checkUpdate, doUpdate, onVersionClick, nwAt, nwWindow, nwFmt, nwClock, updateNetWindow, startTutorial, showTutorialStep, nextTutorial, prevTutorial, endTutorial, maybeStartTutorial })
 
 /* ---------- 鼠标光晕 ---------- */
 // 光晕挂在一个只覆盖内容区的固定容器里：容器负责裁切与边缘渐隐，
