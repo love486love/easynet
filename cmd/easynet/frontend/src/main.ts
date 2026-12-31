@@ -568,14 +568,40 @@ function setLogMsg(text: string, ok?: boolean) {
   else toast(text, ok === true);
 }
 
+let exportedLogPath = '';
+
+function hideLogExport() {
+  exportedLogPath = '';
+  const bar = $('logExport');
+  if (bar) bar.hidden = true;
+}
+
 async function exportLogs() {
   if (!App()) return;
   try {
-    const msg = await App().SaveLogAs();
-    if (!msg) { setLogMsg('已取消导出'); return; }
+    const path = await App().SaveLogAs();
+    if (!path) { setLogMsg('已取消导出'); return; }
+    exportedLogPath = path;
+    const bar = $('logExport');
+    const text = $('logExportText');
+    if (bar && text) {
+      text.textContent = '日志已导出：' + path;
+      bar.hidden = false;
+    }
+    setLogMsg('日志已导出', true);
+  } catch (e) {
+    hideLogExport();
+    setLogMsg('导出失败：' + e + '。可改用「打开日志目录」手动复制日志文件。', false);
+  }
+}
+
+async function openExportedLog() {
+  if (!exportedLogPath || !App()) return;
+  try {
+    const msg = await App().RevealPath(exportedLogPath);
     setLogMsg(msg, true);
   } catch (e) {
-    setLogMsg('导出失败：' + e + '。可改用「打开日志目录」手动复制日志文件。', false);
+    setLogMsg('打开位置失败：' + e, false);
   }
 }
 
@@ -1288,7 +1314,7 @@ updateNetWindow();
 setInterval(updateNetWindow, 30000);
 
 // 迁移到 ES module 后，index.html 的内联 onclick 需要显式挂到 window。
-Object.assign(window, { winMin, winMax, winClose, openRepo, openRelease, resolveTheme, updateThemeSeg, applyTheme, toggleTheme, setMsg, toast, renderState, goAccount, fmtRate, fmtBytes, setRateNum, loadNetRate, drawRateChart, rgba, loadDaemon, toggleDaemon, carrierName, loadAccounts, renderAccLists, renderEditor, newAccount, updateCampusLabel, selectAccount, deleteCurrent, markCampusSide, loadCampus, setCampus, toggleFold, renderFoldCounts, refresh, setLogMsg, exportLogs, openLogsDir, loadLogs, doLogin, saveCred, loadAutostart, loadWifiAuto, toggleWifiAuto, loadUpdateDirect, toggleUpdateDirect, toggleAutostart, checkUpdate, doUpdate, onVersionClick, nwAt, nwWindow, nwFmt, nwClock, updateNetWindow, startTutorial, showTutorialStep, nextTutorial, prevTutorial, endTutorial, maybeStartTutorial })
+Object.assign(window, { winMin, winMax, winClose, openRepo, openRelease, resolveTheme, updateThemeSeg, applyTheme, toggleTheme, setMsg, toast, renderState, goAccount, fmtRate, fmtBytes, setRateNum, loadNetRate, drawRateChart, rgba, loadDaemon, toggleDaemon, carrierName, loadAccounts, renderAccLists, renderEditor, newAccount, updateCampusLabel, selectAccount, deleteCurrent, markCampusSide, loadCampus, setCampus, toggleFold, renderFoldCounts, refresh, setLogMsg, exportLogs, openExportedLog, openLogsDir, loadLogs, doLogin, saveCred, loadAutostart, loadWifiAuto, toggleWifiAuto, loadUpdateDirect, toggleUpdateDirect, toggleAutostart, checkUpdate, doUpdate, onVersionClick, nwAt, nwWindow, nwFmt, nwClock, updateNetWindow, startTutorial, showTutorialStep, nextTutorial, prevTutorial, endTutorial, maybeStartTutorial })
 
 /* ---------- 鼠标光晕 ---------- */
 // 光晕挂在一个只覆盖内容区的固定容器里：容器负责裁切与边缘渐隐，

@@ -40,7 +40,6 @@ func applyInstaller(log *slog.Logger, info UpdateInfo, emit progressEmitter) (st
 	if info.sum.API == "" {
 		return "", fmt.Errorf("当前发布缺少校验文件，请到 Release 页面手动下载")
 	}
-	stopDaemonForUpdate()
 
 	sumData, err := downloadAsset(log, info.sum, nil)
 	if err != nil {
@@ -65,6 +64,9 @@ func applyInstaller(log *slog.Logger, info UpdateInfo, emit progressEmitter) (st
 	}
 	log.Info("安装包校验通过", "SHA256", want)
 
+	// 下载与校验全部通过后才停守护，失败时守护仍可继续工作。
+	stopDaemonForUpdate(log)
+
 	path := filepath.Join(os.TempDir(), "easynet-setup.exe")
 	if err := os.WriteFile(path, data, 0o755); err != nil {
 		log.Error("保存安装包失败", "err", err)
@@ -83,18 +85,34 @@ func applyInstaller(log *slog.Logger, info UpdateInfo, emit progressEmitter) (st
 }
 
 // stopDaemonForUpdate 让守护先退出，避免新旧版本同时占用 exe。
-func stopDaemonForUpdate() {
-	if dir, err := config.UserDir(); err == nil {
-		_ = state.RequestStop(dir)
+// 写入停止标记后轮询状态快照，等守护真正退出再继续；超时也不阻塞，
+// 后续更新脚本还会等进程全部退出（超时则放弃替换，旧版本保留）。
+func stopDaemonForUpdate(log *slog.Logger) {
+	dir, err := config.UserDir()
+	if err != nil {
+		return
 	}
-	time.Sleep(1200 * time.Millisecond)
+	_ = state.RequestStop(dir)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if snap, rerr := state.Read(dir); rerr == nil && snap.State == "stopped" {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if log != nil {
+		log.Warn("等待守护退出超时，更新脚本会继续等待进程结束")
+	}
 }
 
 // launchHelperAfterExit 以最小化窗口运行更新脚本，由脚本等本进程退出后
-// 把 .new 换成主程序再启动，失败则保留旧版本。
-func launchHelperAfterExit(script string) {
+// 用 .new 覆盖主程序再启动，失败则保留旧版本。启动失败时返回错误，不退出。
+func launchHelperAfterExit(script string) error {
 	cmd := exec.Command("cmd", "/c", "start", "", "/min", script)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-	_ = cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
 	time.AfterFunc(500*time.Millisecond, func() { os.Exit(0) })
+	return nil
 }

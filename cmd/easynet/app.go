@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/love486love/easynet/internal/app"
@@ -117,6 +118,8 @@ func NewApp() *App {
 	}
 	// 更新直连设置随进程启动生效，检查更新与下载共用同一开关。
 	initUpdateProxy(dir)
+	// 上一次退出后替换的结果写进运行日志（成功 / 被拒 / 超时）。
+	reportUpdateResult(lg)
 	return &App{prof: prof, dir: dir, log: lg, closeLog: closeLog}
 }
 
@@ -581,7 +584,7 @@ func (a *App) MarkTutorialDone() error {
 	return os.WriteFile(filepath.Join(a.dir, "tutorial_done"), []byte("1"), 0o644)
 }
 
-// SaveLogAs 弹出系统保存对话框并导出完整日志。
+// SaveLogAs 弹出系统保存对话框并导出完整日志，返回导出的文件路径。
 // 返回空字符串表示用户取消。
 func (a *App) SaveLogAs() (string, error) {
 	if a.ctx == nil {
@@ -605,7 +608,24 @@ func (a *App) SaveLogAs() (string, error) {
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return "", fmt.Errorf("写入文件失败: %w", err)
 	}
-	return "日志已导出: " + path, nil
+	return path, nil
+}
+
+// RevealPath 用资源管理器打开指定路径并选中它，供导出日志后点击提示跳转到文件位置。
+func (a *App) RevealPath(path string) (string, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return "", fmt.Errorf("没有可打开的路径")
+	}
+	if _, err := os.Stat(path); err != nil {
+		return "", fmt.Errorf("文件不存在，可能已被移动或删除")
+	}
+	cmd := exec.Command("explorer.exe", "/select,"+path)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if err := cmd.Start(); err != nil {
+		return "", fmt.Errorf("打开文件位置失败: %w", err)
+	}
+	return "已打开文件位置", nil
 }
 
 // OpenLogsDir 用资源管理器打开日志目录。

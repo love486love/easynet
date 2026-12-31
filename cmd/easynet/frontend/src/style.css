@@ -583,6 +583,16 @@
   .log-search:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(11, 123, 255, .16); }
   .log-follow { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); cursor: pointer; white-space: nowrap; margin-left: 4px; }
   .log-follow input { accent-color: var(--accent); }
+  /* 导出成功后的路径提示条：整条可点击，跳转到导出文件所在位置 */
+  .log-export {
+    display: flex; align-items: center; gap: 10px; margin-bottom: 10px;
+    padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--input-bg); font-size: 12px; color: var(--muted);
+  }
+  .log-export[hidden] { display: none; }
+  .log-export:hover { border-color: var(--accent); }
+  .log-export-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+  .log-export-link { color: var(--accent); white-space: nowrap; }
   .log-view {
     height: 430px; overflow-y: auto; overflow-x: hidden;
     background: var(--input-bg); border: 1px solid var(--line); border-radius: 10px;
@@ -721,6 +731,6 @@
   /* 可交互元素：同一枚箭头，换成主题蓝描边，不再回退到系统手型 */
   button, select, summary, label, .wc, .theme-switch, .nav-item, .acc-row,
   .acc-fold-head, .switch, .seg-item, .campus-seg-item, .ver-badge, .btn,
-  .acc-add, .log-follow, input[type="checkbox"] {
+  .acc-add, .log-follow, .log-export, input[type="checkbox"] {
     cursor: url('/cursor-pointer.png') 3 3, pointer;
   }

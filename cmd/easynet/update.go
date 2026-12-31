@@ -293,7 +293,6 @@ func (a *App) applyGreen(info UpdateInfo, emit progressEmitter) (string, error) 
 	if info.exe.API == "" || info.sum.API == "" {
 		return "", fmt.Errorf("当前发布缺少 exe 或校验文件，请手动下载更新")
 	}
-	stopDaemonForUpdate()
 
 	sumData, err := downloadAsset(log, info.sum, nil)
 	if err != nil {
@@ -319,12 +318,18 @@ func (a *App) applyGreen(info UpdateInfo, emit progressEmitter) (string, error) 
 	}
 	log.Info("校验通过", "SHA256", want)
 
+	// 下载与校验全部通过后才停守护，失败时守护仍可继续工作。
+	stopDaemonForUpdate(log)
+
 	helper, err := stageGreen(data)
 	if err != nil {
 		return "", err
 	}
 	log.Info("新版本已就绪，等待进程退出后替换", "脚本", helper)
-	launchHelperAfterExit(helper)
+	if err := launchHelperAfterExit(helper); err != nil {
+		log.Error("启动更新脚本失败，当前版本未改动", "err", err)
+		return "", fmt.Errorf("启动更新脚本失败（当前版本未改动）: %v", err)
+	}
 	return "更新文件已就绪，正在退出并替换…", nil
 }
 
@@ -336,14 +341,14 @@ func stageGreen(data []byte) (string, error) {
 		return "", fmt.Errorf("获取程序路径失败: %v", err)
 	}
 	neu, _ := updatePaths(target)
-	if err := os.Remove(neu); err != nil && !os.IsNotExist(err) {
-		return "", fmt.Errorf("清理上次更新残留失败: %v", err)
-	}
+	// 上次残留的 .new 可能被安全软件短暂占用：删不掉就直接覆盖写。
+	_ = os.Remove(neu)
 	if err := os.WriteFile(neu, data, 0o755); err != nil {
 		return "", fmt.Errorf("写入新版本失败（当前版本未改动）: %v", err)
 	}
-	if st, err := os.Stat(neu); err != nil || st.Size() != int64(len(data)) {
-		return "", fmt.Errorf("新版本写入不完整（当前版本未改动）")
+	if err := verifyStagedFile(neu, data); err != nil {
+		_ = os.Remove(neu)
+		return "", fmt.Errorf("新版本写入不完整（当前版本未改动）: %v", err)
 	}
 	helper := writeUpdateHelper(filepath.Dir(target))
 	if helper == "" {
@@ -351,6 +356,26 @@ func stageGreen(data []byte) (string, error) {
 			filepath.Base(neu))
 	}
 	return helper, nil
+}
+
+// verifyStagedFile 读回落盘的新版本，校验大小与 SHA256，避免磁盘上留下半个文件。
+func verifyStagedFile(path string, want []byte) error {
+	st, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if st.Size() != int64(len(want)) {
+		return fmt.Errorf("大小不符：期望 %d，实际 %d", len(want), st.Size())
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	wantSum, gotSum := sha256.Sum256(want), sha256.Sum256(got)
+	if wantSum != gotSum {
+		return fmt.Errorf("校验值不符")
+	}
+	return nil
 }
 
 // isAccessDenied 判断错误是否为安全软件/权限拦截（Windows: Access is denied）。
@@ -367,36 +392,60 @@ func isAccessDenied(err error) bool {
 }
 
 // writeUpdateHelper 生成退出后替换的批处理脚本，返回其路径（失败返回空）。
-// 脚本先等旧进程退出，再把 .new 换成主程序；任何一步失败都恢复旧版本。
+//
+// 设计约束：程序文件在任何一步失败时都必须还在原位。旧实现先把 easynet.exe
+// 改名成 .old、再把 .new 换成 easynet.exe，一旦新文件落盘被拒（安全软件拦截
+// 或旧进程占用），回滚改名也可能被拒，主程序就从磁盘上消失了。
+//
+// 新脚本：等旧进程全部退出（超时放弃）→ 只复制一份 .old 备份（不改名）→
+// 用同目录 move 覆盖 easynet.exe（原子操作，失败时旧文件不动）→ 重试几次 →
+// 成功/失败都启动当前可用的 easynet.exe，并把结果写入 update-result.txt 供
+// 下次启动写进运行日志。
 func writeUpdateHelper(dir string) string {
+	// 脚本必须全 ASCII：cmd 在中文系统下按 GBK 解析批处理文件，
+	// 写成 UTF-8 中文会导致行被截断、命令错位（已实测）。
 	script := `@echo off
-chcp 65001 >nul
 cd /d "%~dp0"
-rem 等待旧进程（含守护）退出，最多 60 秒
+set "RESULT=update-result.txt"
+set "LOG=update-helper.log"
+>>"%LOG%" echo [%date% %time%] helper start
+rem Wait for old processes (GUI and daemon) to exit, up to ~60s.
+rem On timeout give up: never touch a program file that is still in use.
 for /l %%i in (1,1,60) do (
-  tasklist /fi "imagename eq easynet.exe" 2>nul | find /i "easynet.exe" >nul
-  if errorlevel 1 goto replace
+  tasklist /nh /fi "imagename eq easynet.exe" 2>nul | find /i "easynet.exe" >nul
+  if errorlevel 1 goto ready
   ping -n 2 127.0.0.1 >nul
 )
-:replace
-if not exist ".easynet.exe.new" goto restore
-if not exist "easynet.exe" if exist ".easynet.exe.old.probe" ren ".easynet.exe.old.probe" "easynet.exe"
-if not exist "easynet.exe" if exist ".easynet.exe.old" ren ".easynet.exe.old" "easynet.exe"
-if exist "easynet.exe" (
-  if exist ".easynet.exe.old" del /f /q ".easynet.exe.old" >nul 2>nul
-  ren "easynet.exe" ".easynet.exe.old"
+>>"%LOG%" echo [%date% %time%] wait timeout, give up
+>"%RESULT%" echo timeout
+exit /b 2
+:ready
+if not exist ".easynet.exe.new" (
+  >>"%LOG%" echo [%date% %time%] missing new file, give up
+  >"%RESULT%" echo missing-new
+  exit /b 3
 )
-ren ".easynet.exe.new" "easynet.exe"
-if exist "easynet.exe" (
-  del /f /q ".easynet.exe.old" >nul 2>nul
-  start "" "easynet.exe"
-  exit /b 0
+rem Backup only (copy, never rename): easynet.exe stays in place.
+copy /y "easynet.exe" ".easynet.exe.old" >nul 2>nul
+set "TRY=0"
+:swap
+set /a TRY+=1
+rem Same-directory move replaces atomically; on failure easynet.exe is still the old one.
+move /y ".easynet.exe.new" "easynet.exe" >nul 2>nul
+if not exist ".easynet.exe.new" goto ok
+if %TRY% lss 5 (
+  ping -n 2 127.0.0.1 >nul
+  goto swap
 )
-:restore
-if not exist "easynet.exe" if exist ".easynet.exe.old" ren ".easynet.exe.old" "easynet.exe"
-if not exist "easynet.exe" if exist ".easynet.exe.old.probe" ren ".easynet.exe.old.probe" "easynet.exe"
+>>"%LOG%" echo [%date% %time%] replace denied after %TRY% tries, old version kept
+>"%RESULT%" echo denied
 if exist "easynet.exe" start "" "easynet.exe"
-exit /b 1
+exit /b 4
+:ok
+>>"%LOG%" echo [%date% %time%] replace ok
+>"%RESULT%" echo ok
+start "" "easynet.exe"
+exit /b 0
 `
 	path := filepath.Join(dir, "update-helper.bat")
 	if err := os.WriteFile(path, []byte(script), 0o644); err != nil {
@@ -405,9 +454,42 @@ exit /b 1
 	return path
 }
 
-// cleanupUpdateResidue 删除上次成功升级留下的 .easynet.exe.old。
-// Windows 无法覆盖正在运行的 exe，selfupdate 只能先把旧文件改名、再落盘新文件；
-// 重启后旧进程已退出，这个备份不会再被用到，在启动最初清掉即可。
+// reportUpdateResult 把上一次更新脚本的结果写进运行日志，并清掉结果文件。
+// 替换脚本在程序退出后独立运行，结果只能靠文件回传。
+func reportUpdateResult(log *slog.Logger) {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	reportUpdateResultAt(filepath.Dir(exe), log)
+}
+
+func reportUpdateResultAt(dir string, log *slog.Logger) {
+	path := filepath.Join(dir, "update-result.txt")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	_ = os.Remove(path)
+	if log == nil {
+		return
+	}
+	switch res := strings.TrimSpace(string(data)); res {
+	case "ok":
+		log.Info("上次更新已完成")
+	case "timeout":
+		log.Warn("上次更新未完成：旧进程未在超时前退出，已保留当前版本，可重新点击更新")
+	case "denied":
+		log.Warn("上次更新未完成：替换程序文件被拒绝（可能被安全软件拦截），已保留当前版本，可重新点击更新")
+	case "missing-new":
+		log.Warn("上次更新未完成：缺少新版本文件，已保留当前版本，可重新点击更新")
+	default:
+		log.Warn("上次更新结果未知", "结果", res)
+	}
+}
+
+// cleanupUpdateResidue 删除上次升级留下的备份与未完成的新文件。
+// 启动时目标文件已存在，这些残留不再需要，清掉避免占空间。
 func cleanupUpdateResidue() {
 	target, err := os.Executable()
 	if err != nil {
@@ -417,15 +499,15 @@ func cleanupUpdateResidue() {
 }
 
 // cleanupUpdateResidueAt 清理 target 对应的旧版本备份，返回是否已删除。
-// 目标文件缺失时不动手：那说明上次替换失败，备份是唯一的可执行文件。
+// 目标文件缺失时不动手：那说明上次替换失败，备份/新文件是唯一的可执行文件。
 func cleanupUpdateResidueAt(target string) bool {
 	// 目标缺失说明上次更新中途失败：先恢复，否则程序下次启动不了。
 	if !fileExists(target) && !healUpdateState(nil, target) {
 		return false
 	}
-	_, old := updatePaths(target)
+	neu, old := updatePaths(target)
 	removed := false
-	for _, p := range []string{old, old + ".probe"} {
+	for _, p := range []string{old, old + ".probe", neu} {
 		if !fileExists(p) {
 			continue
 		}
@@ -460,34 +542,34 @@ func updateState(target string) string {
 }
 
 // healUpdateState 修复上一次替换失败留下的“目标文件缺失”状态：
-// 备份还在 .old，把它改回目标名，让程序至少能用旧版本正常启动。
+// 备份还在 .old（替换中失败）、.old.probe（改名预检失败），或新版本 .new
+// 还在（上次替换未完成）：任一能恢复到目标名即可，让程序至少能启动。
 func healUpdateState(log *slog.Logger, target string) bool {
 	if fileExists(target) {
 		return false
 	}
-	_, old := updatePaths(target)
-	// 旧版本可能留在 .old（替换中失败），也可能留在 .old.probe（改名预检失败）。
-	for _, src := range []string{old, old + ".probe"} {
+	neu, old := updatePaths(target)
+	for _, src := range []string{old, old + ".probe", neu} {
 		if !fileExists(src) {
 			continue
 		}
 		if log != nil {
-			log.Warn("检测到更新残留（目标文件缺失），恢复旧版本", "来源", src, "状态", updateState(target))
+			log.Warn("检测到更新残留（目标文件缺失），恢复程序文件", "来源", src, "状态", updateState(target))
 		}
 		if err := renameWithRetry(src, target); err != nil {
 			if log != nil {
 				if isAccessDenied(err) {
-					log.Error("恢复旧版本被安全软件拦截——程序文件当前缺失，下次将无法启动！",
+					log.Error("恢复程序文件被安全软件拦截——程序文件当前缺失，下次将无法启动！",
 						"err", err, "来源", src, "目标", target,
 						"指引", "请手动将 "+src+" 重命名为 "+target+"，或双击同目录 update-helper.bat")
 				} else {
-					log.Error("恢复旧版本文件失败", "err", err, "来源", src, "目标", target)
+					log.Error("恢复程序文件失败", "err", err, "来源", src, "目标", target)
 				}
 			}
 			continue
 		}
 		if log != nil {
-			log.Info("已恢复旧版本文件", "来源", src, "target", target)
+			log.Info("已恢复程序文件", "来源", src, "目标", target)
 		}
 		return true
 	}
