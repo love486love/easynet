@@ -652,23 +652,29 @@ function levelClass(level: string): string {
   return 'info';
 }
 
+const MAX_RENDER_ROWS = 3000;
+let logMode: 'live' | 'file' = 'live';
+let logFileTruncated = false;
+let logDirPath = '';
+
 function renderLogs() {
   const box = $('logView');
   if (!box) return;
   const search = $('logSearch');
   const kw = String(search ? search.value : '').trim().toLowerCase();
-  const rows = logEntries.filter(e => {
+  const filtered = logEntries.filter(e => {
     if (logLevelFilter === 'warn' && e.level !== 'WARN' && e.level !== 'ERROR') return false;
     if (logLevelFilter === 'error' && e.level !== 'ERROR') return false;
     return !kw || e.raw.toLowerCase().includes(kw);
   });
-  if (!rows.length) {
+  if (!filtered.length) {
     box.innerHTML = '<div class="log-empty">' + (logEntries.length ? '没有匹配的日志' : '暂无日志') + '</div>';
     return;
   }
+  const rows = filtered.slice(0, MAX_RENDER_ROWS);
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 24;
   const keepTop = box.scrollTop;
-  box.innerHTML = rows.map(e => {
+  let html = rows.map(e => {
     const extra = e.extra ? '<span class="log-extra"> · ' + escHtml(e.extra) + '</span>' : '';
     return '<div class="log-row ' + levelClass(e.level) + '">' +
       '<span class="log-time">' + escHtml(e.time || '--:--:--') + '</span>' +
@@ -676,6 +682,15 @@ function renderLogs() {
       '<span class="log-msg">' + escHtml(e.msg) + extra + '</span>' +
       '</div>';
   }).join('');
+  if (filtered.length > MAX_RENDER_ROWS) {
+    html += '<div class="log-empty">仅显示前 ' + MAX_RENDER_ROWS + ' 条，共 ' + filtered.length + ' 条，可用搜索缩小范围</div>';
+  }
+  box.innerHTML = html;
+  if (logMode === 'file') {
+    // 文件阅览不跟随到底部，保持当前阅读位置
+    box.scrollTop = keepTop;
+    return;
+  }
   const follow = $('logFollow');
   if ((!follow || follow.checked) && nearBottom) box.scrollTop = box.scrollHeight;
   else box.scrollTop = keepTop;
@@ -685,14 +700,149 @@ function renderLogs() {
 (window as any).renderLogs = renderLogs;
 
 async function loadLogs() {
-  if (!App()) return;
+  if (!App() || logMode === 'file') return;
   try {
     const lines = await App().Logs();
     logEntries = (lines || []).map(parseLogLine);
     const meta = $('logMeta');
-    if (meta) meta.textContent = '最近 ' + logEntries.length + ' 条 · 每 5 秒刷新';
+    if (meta) meta.textContent = '最近 ' + logEntries.length + ' 条 · 每 5 秒刷新 · 可拖入日志文件或目录';
     renderLogs();
   } catch (e) { }
+}
+
+// 文件阅览：打开拖入/选择的日志文件后停在文件模式，不再被 5 秒刷新覆盖。
+function showLogFile(f: any) {
+  if (!f || !f.path) return;
+  logMode = 'file';
+  logFileTruncated = !!f.truncated;
+  const lines = String(f.content || '').split(/\r?\n/);
+  if (lines.length && lines[lines.length - 1] === '') lines.pop();
+  logEntries = lines.map(parseLogLine);
+  const meta = $('logMeta');
+  if (meta) {
+    meta.textContent = (f.name || '日志文件') + ' · ' + logEntries.length + ' 行' +
+      (logFileTruncated ? ' · 文件过大，仅显示前 4 MB' : '');
+  }
+  const back = $('logBackLive');
+  if (back) back.hidden = false;
+  renderLogs();
+  const box = $('logView');
+  if (box) box.scrollTop = 0;
+}
+
+function backToLive() {
+  logMode = 'live';
+  logFileTruncated = false;
+  const back = $('logBackLive');
+  if (back) back.hidden = true;
+  const meta = $('logMeta');
+  if (meta) meta.textContent = '最近 40 条 · 每 5 秒刷新 · 可拖入日志文件或目录';
+  logEntries = [];
+  renderLogs();
+  loadLogs();
+}
+
+async function pickLogFile() {
+  if (!App()) return;
+  try {
+    const f = await App().PickLogFile();
+    if (!f || !f.path) return;
+    closeLogDir();
+    showLogFile(f);
+  } catch (e) {
+    setLogMsg('打开文件失败：' + e, false);
+  }
+}
+
+async function pickLogDir() {
+  if (!App()) return;
+  try {
+    const d = await App().PickLogDir();
+    if (!d || !d.path) return;
+    showLogDir(d);
+  } catch (e) {
+    setLogMsg('打开目录失败：' + e, false);
+  }
+}
+
+function fmtLogSize(n: number): string {
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1024 / 1024).toFixed(2) + ' MB';
+}
+
+function fmtLogTime(unix: number): string {
+  if (!unix) return '';
+  const d = new Date(unix * 1000);
+  const p = (x: number) => String(x).padStart(2, '0');
+  return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+
+function showLogDir(d: any) {
+  if (!d || !d.path) return;
+  logDirPath = d.path;
+  const panel = $('logFiles');
+  const pathEl = $('logFilesPath');
+  const list = $('logFilesList');
+  if (!panel || !list) return;
+  if (pathEl) pathEl.textContent = d.path;
+  const files = d.files || [];
+  if (!files.length) {
+    list.innerHTML = '<div class="log-files-empty">该目录下没有 .log / .txt / .json 日志文件</div>';
+  } else {
+    list.innerHTML = files.map((f: any) =>
+      '<div class="log-file-row" data-path="' + escHtml(f.path) + '" onclick="openLogFileFromList(this)">' +
+      '<span class="log-file-name">' + escHtml(f.name) + '</span>' +
+      '<span class="log-file-meta">' + fmtLogSize(f.size || 0) + ' · ' + fmtLogTime(f.mod_time || 0) + '</span>' +
+      '</div>'
+    ).join('');
+  }
+  panel.hidden = false;
+}
+
+async function openLogFileFromList(el: any) {
+  const path = el && el.dataset ? el.dataset.path : '';
+  if (!path || !App()) return;
+  try {
+    const f = await App().ReadLogFile(path);
+    showLogFile(f);
+  } catch (e) {
+    setLogMsg('打开文件失败：' + e, false);
+  }
+}
+
+function closeLogDir() {
+  logDirPath = '';
+  const panel = $('logFiles');
+  if (panel) panel.hidden = true;
+}
+
+async function revealLogDir() {
+  if (!App() || !logDirPath) return;
+  try {
+    const msg = await App().RevealPath(logDirPath);
+    setLogMsg(msg, true);
+  } catch (e) {
+    setLogMsg('打开位置失败：' + e, false);
+  }
+}
+
+// 拖入文件直接阅览，拖入目录列出其中的日志文件。
+async function openDroppedPath(path: string) {
+  if (!path || !App()) return;
+  try {
+    const res = await App().OpenLogPath(path);
+    const nav = $q('.nav-item[data-page="logs"]');
+    if (nav) nav.click();
+    if (res.kind === 'dir') {
+      showLogDir(res.dir);
+    } else if (res.kind === 'file') {
+      closeLogDir();
+      showLogFile(res.file);
+    }
+  } catch (e) {
+    setLogMsg('打开拖入的文件失败：' + e, false);
+  }
 }
 
 // 级别筛选
@@ -1065,6 +1215,13 @@ async function doUpdate() {
   }
 }
 
+if (RT() && RT().OnFileDrop) {
+  // 第二参数 false：整个窗口都接收拖入文件，不要求元素带 --wails-drop-target
+  RT().OnFileDrop(function (_x: number, _y: number, paths: string[]) {
+    if (paths && paths.length) openDroppedPath(paths[0]);
+  }, false);
+}
+
 if (window.runtime && window.runtime.EventsOn) {
   window.runtime.EventsOn('update-progress', function (d) {
     const wrap = $('updateProgress');
@@ -1314,7 +1471,7 @@ updateNetWindow();
 setInterval(updateNetWindow, 30000);
 
 // 迁移到 ES module 后，index.html 的内联 onclick 需要显式挂到 window。
-Object.assign(window, { winMin, winMax, winClose, openRepo, openRelease, resolveTheme, updateThemeSeg, applyTheme, toggleTheme, setMsg, toast, renderState, goAccount, fmtRate, fmtBytes, setRateNum, loadNetRate, drawRateChart, rgba, loadDaemon, toggleDaemon, carrierName, loadAccounts, renderAccLists, renderEditor, newAccount, updateCampusLabel, selectAccount, deleteCurrent, markCampusSide, loadCampus, setCampus, toggleFold, renderFoldCounts, refresh, setLogMsg, exportLogs, openExportedLog, openLogsDir, loadLogs, doLogin, saveCred, loadAutostart, loadWifiAuto, toggleWifiAuto, loadUpdateDirect, toggleUpdateDirect, toggleAutostart, checkUpdate, doUpdate, onVersionClick, nwAt, nwWindow, nwFmt, nwClock, updateNetWindow, startTutorial, showTutorialStep, nextTutorial, prevTutorial, endTutorial, maybeStartTutorial })
+Object.assign(window, { winMin, winMax, winClose, openRepo, openRelease, resolveTheme, updateThemeSeg, applyTheme, toggleTheme, setMsg, toast, renderState, goAccount, fmtRate, fmtBytes, setRateNum, loadNetRate, drawRateChart, rgba, loadDaemon, toggleDaemon, carrierName, loadAccounts, renderAccLists, renderEditor, newAccount, updateCampusLabel, selectAccount, deleteCurrent, markCampusSide, loadCampus, setCampus, toggleFold, renderFoldCounts, refresh, setLogMsg, exportLogs, openExportedLog, openLogsDir, pickLogFile, pickLogDir, backToLive, openLogFileFromList, closeLogDir, revealLogDir, loadLogs, doLogin, saveCred, loadAutostart, loadWifiAuto, toggleWifiAuto, loadUpdateDirect, toggleUpdateDirect, toggleAutostart, checkUpdate, doUpdate, onVersionClick, nwAt, nwWindow, nwFmt, nwClock, updateNetWindow, startTutorial, showTutorialStep, nextTutorial, prevTutorial, endTutorial, maybeStartTutorial })
 
 /* ---------- 鼠标光晕 ---------- */
 // 光晕挂在一个只覆盖内容区的固定容器里：容器负责裁切与边缘渐隐，

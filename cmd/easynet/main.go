@@ -57,12 +57,14 @@ func runGUIMode() {
 	defer app.shutdown()
 
 	runErr := wails.Run(&options.App{
-		Title:            appWindowTitle,
-		Width:            1000,
-		Height:           680,
-		MinWidth:         860,
-		MinHeight:        560,
-		Frameless:        true,
+		Title:     appWindowTitle,
+		Width:     1000,
+		Height:    680,
+		MinWidth:  860,
+		MinHeight: 560,
+		Frameless: true,
+		// 允许把日志文件或目录直接拖进窗口打开。
+		DragAndDrop:      &options.DragAndDrop{EnableFileDrop: true},
 		AssetServer:      &assetserver.Options{Assets: assets},
 		BackgroundColour: &options.RGBA{R: 20, G: 22, B: 26, A: 1},
 		OnStartup:        app.startup,

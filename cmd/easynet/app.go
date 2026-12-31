@@ -612,15 +612,22 @@ func (a *App) SaveLogAs() (string, error) {
 }
 
 // RevealPath 用资源管理器打开指定路径并选中它，供导出日志后点击提示跳转到文件位置。
+// 传入目录时直接打开该目录。
 func (a *App) RevealPath(path string) (string, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return "", fmt.Errorf("没有可打开的路径")
 	}
-	if _, err := os.Stat(path); err != nil {
+	st, err := os.Stat(path)
+	if err != nil {
 		return "", fmt.Errorf("文件不存在，可能已被移动或删除")
 	}
-	cmd := exec.Command("explorer.exe", "/select,"+path)
+	var cmd *exec.Cmd
+	if st.IsDir() {
+		cmd = exec.Command("explorer.exe", path)
+	} else {
+		cmd = exec.Command("explorer.exe", "/select,"+path)
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if err := cmd.Start(); err != nil {
 		return "", fmt.Errorf("打开文件位置失败: %w", err)

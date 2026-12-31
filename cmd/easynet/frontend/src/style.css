@@ -593,6 +593,29 @@
   .log-export:hover { border-color: var(--accent); }
   .log-export-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
   .log-export-link { color: var(--accent); white-space: nowrap; }
+  /* 目录浏览：选择目录后列出其中的日志文件，点击即可在界面阅览 */
+  .log-btn-sm { height: 26px; padding: 0 9px; font-size: 12px; }
+  .log-files {
+    margin-bottom: 10px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--input-bg); overflow: hidden;
+  }
+  .log-files[hidden] { display: none; }
+  .log-files-head {
+    display: flex; align-items: center; gap: 8px; padding: 7px 10px 7px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .log-files-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
+  .log-files-actions { display: flex; gap: 6px; }
+  .log-files-list { max-height: 180px; overflow-y: auto; }
+  .log-file-row {
+    display: flex; align-items: baseline; gap: 10px; padding: 6px 12px; font-size: 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .log-file-row:last-child { border-bottom: none; }
+  .log-file-row:hover { background: var(--hover); }
+  .log-file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+  .log-file-meta { color: var(--faint); font-size: 11.5px; white-space: nowrap; }
+  .log-files-empty { padding: 12px; text-align: center; color: var(--faint); font-size: 12px; }
   .log-view {
     height: 430px; overflow-y: auto; overflow-x: hidden;
     background: var(--input-bg); border: 1px solid var(--line); border-radius: 10px;
@@ -731,6 +754,6 @@
   /* 可交互元素：同一枚箭头，换成主题蓝描边，不再回退到系统手型 */
   button, select, summary, label, .wc, .theme-switch, .nav-item, .acc-row,
   .acc-fold-head, .switch, .seg-item, .campus-seg-item, .ver-badge, .btn,
-  .acc-add, .log-follow, .log-export, input[type="checkbox"] {
+  .acc-add, .log-follow, .log-export, .log-file-row, input[type="checkbox"] {
     cursor: url('/cursor-pointer.png') 3 3, pointer;
   }
